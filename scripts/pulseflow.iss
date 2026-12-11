@@ -20,6 +20,7 @@
 #endif
 #define MyAppName "PulseFlow"
 #define MyAppPublisher "PulseFlow"
+#define MyAppURL "https://github.com/Untwo154/pulseflow"
 #define MyAppExeName "PulseFlow.exe"
 #define SvcName "PulseFlowSensors"
 #pragma encoding "utf-8"
@@ -30,6 +31,9 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
+AppUpdatesURL={#MyAppURL}
 VersionInfoVersion={#MyAppVersion}
 DefaultDirName={autopf}\PulseFlow
 DefaultGroupName=PulseFlow

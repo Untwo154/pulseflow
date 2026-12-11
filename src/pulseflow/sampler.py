@@ -23,6 +23,8 @@ class Sampler(QThread):
                 try:
                     raw = col.sample()
                 except Exception as e:  # источник не должен ронять поток
+                    from pulseflow.diaglog import log
+                    log.exception("ошибка опроса источников")
                     raw = {"error": str(e)}
                 self.sampled.emit(raw)
                 nxt += self.interval
@@ -31,6 +33,8 @@ class Sampler(QThread):
                 if time.monotonic() > nxt + 5:
                     nxt = time.monotonic()
         except Exception as e:
+            from pulseflow.diaglog import log
+            log.exception("поток опроса не запущен")
             self.sampled.emit({"error": f"опрос не запущен: {e}"})
         finally:
             if col is not None:

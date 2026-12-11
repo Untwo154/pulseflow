@@ -28,7 +28,12 @@ if (args.Contains("--probe"))
     catch (Exception ex) { Console.WriteLine("probe failed: " + ex); return 2; }
 }
 
+AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+    Console.Error.WriteLine("необработанное исключение: " + e.ExceptionObject);
+TaskScheduler.UnobservedTaskException += (_, e) => { e.SetObserved(); };
+
 var builder = Host.CreateApplicationBuilder(args);
+builder.Logging.AddProvider(new RotatingFileLoggerProvider());
 builder.Services.AddWindowsService(o => o.ServiceName = "PulseFlowSensors");
 builder.Services.AddSingleton(new Options(console, seconds));
 builder.Services.AddHostedService<Worker>();

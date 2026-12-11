@@ -1,6 +1,7 @@
 """Окно виджета: без рамки, полупрозрачное, перетаскивание, прилипание к краям, положение по мониторам."""
 from __future__ import annotations
 
+import os
 import sys
 
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QVariantAnimation, Signal
@@ -131,8 +132,13 @@ class PulseWidget(QWidget):
 
     def paintEvent(self, _e):
         p = QPainter(self)
-        render.paint(p, QRectF(self.rect()), self.metrics, self.cfg, self.edit_mode)
-        p.end()
+        try:
+            render.paint(p, QRectF(self.rect()), self.metrics, self.cfg, self.edit_mode)
+        except Exception:
+            from pulseflow.diaglog import log
+            log.exception("ошибка отрисовки виджета")
+        finally:
+            p.end()
 
     # --- мышь ---
     def _edge_at(self, pos: QPoint) -> str | None:
@@ -236,7 +242,8 @@ class PulseWidget(QWidget):
         self.reassert_layer()
 
     def ensure_visible(self) -> bool:
-        """Вернуть виджет, если его скрыла система (Win+D). Скрытое автоскрытием или из трея не трогает."""
+        """Вернуть виджет, если его скрыла система (Win+D и т.п.). Скрытое автоскрытием или из трея не трогает.
+        Проверяется и состояние Qt, и настоящее состояние окна Windows (WS_VISIBLE, свёрнуто, скрыто DWM)."""
         if self.autohidden or not self.cfg.get("visible", True):
             return False
         changed = False
@@ -244,8 +251,38 @@ class PulseWidget(QWidget):
             self.showNormal(); changed = True
         elif not self.isVisible():
             self.show(); changed = True
+        nat = native_state(self)
+        if nat is not None and (not nat["visible"] or nat["iconic"] or nat["cloaked"]):
+            if not changed:
+                self.show()
+            if sys.platform == "win32":
+                import ctypes
+                from ctypes import wintypes
+                u = ctypes.windll.user32
+                hwnd = wintypes.HWND(int(self.winId()))
+                if nat["iconic"]:
+                    u.ShowWindow(hwnd, 9)       # SW_RESTORE
+                u.ShowWindow(hwnd, 8)           # SW_SHOWNA, без активации
+            changed = True
+        if self.windowOpacity() < 0.99 and self._anim is None:
+            self.setWindowOpacity(1.0); changed = True
         self.reassert_layer()
+        if changed:
+            from pulseflow.diaglog import log
+            log.warning("виджет возвращён на экран: qt_visible=%s native=%s", self.isVisible(), nat)
+        self.log_state_changes(nat)
         return changed
+
+    def log_state_changes(self, nat=None):
+        """Писать в журнал только изменения состояния окна (видимость, слой, положение)."""
+        nat = native_state(self) if nat is None else nat
+        g = self.frameGeometry()
+        st = (self.isVisible(), self.windowOpacity() > 0.5, self.autohidden, None if nat is None else (nat["visible"], nat["iconic"], nat["cloaked"], nat["topmost"]),
+              (g.x(), g.y(), g.width(), g.height()))
+        if st != getattr(self, "_logged_state", None):
+            from pulseflow.diaglog import log
+            log.info("состояние окна: qt_visible=%s непрозрачно=%s скрыт_автоскрытием=%s native(visible,iconic,cloaked,topmost)=%s геометрия=%s", *st)
+            self._logged_state = st
 
     def fade(self, show: bool, seconds: float):
         if self._anim is not None:
@@ -278,3 +315,24 @@ class PulseWidget(QWidget):
             self.hide()
             self.setWindowOpacity(1.0)
             self.temp_top = False
+
+
+def native_state(w) -> dict | None:
+    """Состояние окна средствами Windows. None вне Windows или если окна ещё нет."""
+    if sys.platform != "win32" or os.environ.get("QT_QPA_PLATFORM", "").startswith("offscreen"):
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        hwnd = wintypes.HWND(int(w.winId()))
+        cloaked = wintypes.DWORD(0)
+        try:
+            ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4)
+        except OSError:
+            pass
+        ex = u.GetWindowLongW(hwnd, -20)
+        return {"visible": bool(u.IsWindowVisible(hwnd)), "iconic": bool(u.IsIconic(hwnd)),
+                "cloaked": bool(cloaked.value), "topmost": bool(ex & 0x8)}
+    except Exception:
+        return None

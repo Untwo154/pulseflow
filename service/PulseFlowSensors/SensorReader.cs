@@ -15,7 +15,7 @@ public sealed class SensorReader : IDisposable
         using (var id = WindowsIdentity.GetCurrent())
             Elevated = new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator) || id.IsSystem;
         PawnIOInstalled = DetectPawnIO();
-        _computer = new Computer { IsCpuEnabled = true, IsGpuEnabled = true };
+        _computer = new Computer { IsCpuEnabled = true, IsGpuEnabled = false };
         _computer.Open();
     }
 

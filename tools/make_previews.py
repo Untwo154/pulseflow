@@ -70,7 +70,7 @@ for state in ("hidden", "shown"):
         from PySide6.QtGui import QPen
         p.setPen(QPen(QColor(255, 255, 255, 110), 1, Qt.DashLine)); p.drawRect(40, 40, app.widget.width(), app.widget.height())
         p.setPen(QColor(255, 255, 255, 170)); p.drawText(50, 70, "виджет скрыт; при наведении мыши в эту область появится через 0,4 с")
-        p.drawText(50, 90, f"visible={app.widget.isVisible()}")
+
     p.setPen(QColor(255, 255, 255)); p.drawText(10, H - 12, "Автоскрытие: " + ("СКРЫТ" if state == "hidden" else "ПОКАЗАН (мышь над областью)"))
     p.end()
     img.save(str(out / f"preview_autohide_{state}.png"))

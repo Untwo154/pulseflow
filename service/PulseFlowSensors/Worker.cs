@@ -28,6 +28,7 @@ public sealed class Worker : BackgroundService
                     snap.CpuPackage, snap.CpuCoreMax, snap.GpuHotSpot, snap.Entries.Count, snap.Flags);
         } while (await timer.WaitForNextTickAsync(stop).ConfigureAwait(false));
         reader?.Dispose();
+        _log.LogInformation("PulseFlowSensors остановлена");
     }
 }
 

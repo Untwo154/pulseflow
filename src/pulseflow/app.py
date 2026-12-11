@@ -81,6 +81,13 @@ class PulseApp:
         self.on_raw(raw)
 
     def on_raw(self, raw: dict):
+        try:
+            self._on_raw(raw)
+        except Exception:
+            from pulseflow.diaglog import log
+            log.exception("ошибка обработки отсчёта")
+
+    def _on_raw(self, raw: dict):
         self.last_raw = raw
         m = self.proc.feed(raw)
         self.push_metrics()
@@ -365,6 +372,10 @@ def main(argv: list[str]) -> int:
     if "--version" in argv:
         print(__version__); return 0
     if "--self-test" in argv:
+        import tempfile
+        os.environ.setdefault("PULSEFLOW_LOG_DIR", tempfile.mkdtemp(prefix="pulseflow_selftest_"))
+        from pulseflow import diaglog
+        diaglog.setup(__version__, "self-test")
         return self_test()
     if "--probe" in argv:
         return probe()
@@ -378,6 +389,8 @@ def main(argv: list[str]) -> int:
         return 0
     from PySide6.QtWidgets import QApplication
     from pulseflow.collector import make_collector
+    from pulseflow import diaglog
+    diaglog.setup(__version__)
     qapp = QApplication(sys.argv[:1])
     qapp.setQuitOnLastWindowClosed(False)
     qapp.setApplicationName("PulseFlow")
