@@ -54,10 +54,17 @@ class Collector:
         self.q.add("net_tx", r"\Network Interface(*)\Bytes Sent/sec")
         self.q.add("net_bw", r"\Network Interface(*)\Current Bandwidth")
         self.q.add("swap_usage", r"\Paging File(_Total)\% Usage")
+        self.q.add("gpu_eng", r"\GPU Engine(*)\Utilization Percentage")
+        self.q.add("gpu_ded", r"\GPU Adapter Memory(*)\Dedicated Usage")
+        self.q.add("gpu_sh", r"\GPU Adapter Memory(*)\Shared Usage")
         self.q.collect()
         self.nvml = Nvml()
         self.sensors = SensorsReader()
         self.last_sensors: dict | None = None
+        from pulseflow.sources import gpu as gpumod
+        self.gpumod = gpumod
+        self.adapters = gpumod.read_adapters()
+        self._adapters_at = time.monotonic()
 
     def sample(self) -> dict:
         self.q.collect()
@@ -79,8 +86,36 @@ class Collector:
         gl, gt = self.nvml.read()
         s = self.sensors.read()
         self.last_sensors = s
-        return {"cpu_load": cpu, "cpu_temp": (s or {}).get("cpu_temp"), "gpu_load": gl, "gpu_temp": gt,
+        gpus = self._gpus(gl, gt, s)
+        return {"cpu_load": cpu, "cpu_temp": (s or {}).get("cpu_temp"), "gpu_load": gl, "gpu_temp": gt, "gpus": gpus,
                 "disks": disks, "net": net, "mem": mem, "service": self.sensors.status, "all_net": sorted(names)}
+
+    def _gpus(self, nv_load, nv_temp, sens) -> list[dict]:
+        g = self.gpumod
+        if time.monotonic() - self._adapters_at > 60:       # список адаптеров перечитывается раз в минуту
+            self.adapters = g.read_adapters(); self._adapters_at = time.monotonic()
+        loads = g.load_by_luid(self.q.array("gpu_eng"))
+        ded = g.mem_by_luid(self.q.array("gpu_ded"))
+        sh = g.mem_by_luid(self.q.array("gpu_sh"))
+        out = []
+        for a in self.adapters:
+            lu = a["luid"]
+            if lu not in loads and lu not in ded:
+                continue
+            integrated = a["vram"] < 512 * 1024 * 1024
+            if a["vendor"] == "nvidia":
+                temp = nv_temp
+                load = loads.get(lu, nv_load)
+            else:
+                temp = g.sensor_temp((sens or {}).get("entries"), a["name"])
+                load = loads.get(lu)
+            out.append({"luid": lu, "name": a["name"], "vendor": a["vendor"], "load": load, "temp": temp,
+                        "mem_used": sh.get(lu, 0.0) if integrated else ded.get(lu, 0.0),
+                        "mem_total": 0.0 if integrated else a["vram"], "integrated": integrated})
+        if not out and self.nvml.ok:
+            out.append({"luid": 0, "name": self.nvml.name, "vendor": "nvidia", "load": nv_load, "temp": nv_temp,
+                        "mem_used": 0.0, "mem_total": 0.0, "integrated": False})
+        return out
 
     def close(self):
         self.q.close()
@@ -103,6 +138,10 @@ class DemoCollector:
         return {
             "cpu_load": wave(23, 8, 5), "cpu_temp": (48 + r.uniform(-1, 1)) if self.service else None,
             "gpu_load": wave(25, 6, 7), "gpu_temp": 43 + r.uniform(-1, 1),
+            "gpus": [{"luid": 1, "name": "NVIDIA GeForce RTX 4060 Ti", "vendor": "nvidia", "load": wave(25, 6, 7), "temp": 43 + r.uniform(-1, 1),
+                      "mem_used": 2.9 * 1024 ** 3, "mem_total": 15.7 * 1024 ** 3, "integrated": False},
+                     {"luid": 2, "name": "Intel(R) UHD Graphics 770", "vendor": "intel", "load": wave(3, 2, 4), "temp": None,
+                      "mem_used": 0.2 * 1024 ** 3, "mem_total": 0.0, "integrated": True}],
             "disks": {"0 C:": {"write_bps": 3e6, "busy": wave(5, 3, 3)},
                       "1 D:": {"write_bps": 1.2 * 1024 ** 3, "busy": wave(67, 10, 4)}},
             "net": {"adapters": [{"name": "Realtek Gaming 2.5GbE Family Controller", "rx": 142e6 / 8 * (0.8 + 0.2 * math.sin(t / 3)), "tx": 36e6 / 8, "link": 1e9},

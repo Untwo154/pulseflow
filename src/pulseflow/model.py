@@ -131,6 +131,46 @@ class DiskSelector:
         return self.current
 
 
+class GpuSelector:
+    """Показывается видеокарта с наибольшей загрузкой; другая выбирается, если она загружена на 20 % сильнее 3 с подряд.
+    Если все адаптеры загружены меньше 5 %, выбор не меняется. Ручной выбор имеет приоритет."""
+
+    def __init__(self, ratio: float = 1.2, hold_s: float = 3.0, floor: float = 5.0):
+        self.ratio, self.hold_s, self.floor = ratio, hold_s, floor
+        self.current: str | None = None
+        self._cand: str | None = None
+        self._since = 0.0
+
+    def update(self, loads: dict[str, float], now: float, manual: str | None = None) -> str | None:
+        if not loads:
+            self.current = None
+            return None
+        if manual and manual in loads:
+            self.current, self._cand = manual, None
+            return manual
+        if self.current not in loads:
+            # первый выбор: наибольшая загрузка; при равенстве дискретная идёт первой (порядок словаря)
+            self.current = max(loads, key=lambda k: loads[k])
+            self._cand = None
+            return self.current
+        best = max(loads, key=lambda k: loads[k])
+        cur = loads[self.current]
+        if len(loads) == 1 or max(loads.values()) < self.floor or best == self.current or loads[best] < max(cur, 1.0) * self.ratio:
+            self._cand = None
+            return self.current
+        if best != self._cand:
+            self._cand, self._since = best, now
+        if now - self._since >= self.hold_s - 1e-9:
+            self.current, self._cand = best, None
+        return self.current
+
+
+def gpu_title(name: str) -> str:
+    from pulseflow.sources.gpu import short_name as gshort
+    t = gshort(name)
+    return "GPU " + (t if len(t) <= 22 else t[:21] + "…")
+
+
 @dataclass
 class Metric:
     key: str
@@ -178,6 +218,7 @@ class Processor:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.disk_sel = DiskSelector()
+        self.gpu_sel = GpuSelector()
         self.sm = {k: Smoother(2) for k in ("cpu", "gpu", "disk", "net", "cpu_t", "gpu_t", "ram")}
         self.hold = {k: LevelHold(2.0) for k in ("cpu", "gpu", "disk", "net", "cpu_t", "gpu_t", "ram")}
         self.net_seen: list[str] = []
@@ -204,12 +245,7 @@ class Processor:
         m["cpu"].info = "—" if cpu_t is None else f"{cpu_t:.0f} °C"
         m["cpu"].info_level = self._lvl("cpu_t", cpu_t, th["cpu_temp"], now)
 
-        gpu = self.sm["gpu"].push(raw.get("gpu_load"))
-        gpu_t = self.sm["gpu_t"].push(raw.get("gpu_temp"))
-        m["gpu"].percent = gpu
-        m["gpu"].level = self._lvl("gpu", gpu, th["load"], now)
-        m["gpu"].info = "—" if gpu_t is None else f"{gpu_t:.0f} °C"
-        m["gpu"].info_level = self._lvl("gpu_t", gpu_t, th["gpu_temp"], now)
+        self._feed_gpu(raw, th, now)
 
         disks: dict = raw.get("disks") or {}
         writes = {k: v.get("write_bps", 0.0) for k, v in disks.items()}
@@ -244,6 +280,44 @@ class Processor:
         for k in m.values():
             k.history.append(k.percent if k.percent is not None else 0.0)
         return m
+
+    # --- видеокарты: адаптер с наибольшей загрузкой или выбранный вручную ---
+    def _feed_gpu(self, raw, th, now):
+        m = self.metrics["gpu"]
+        gpus = raw.get("gpus")
+        if gpus is None:     # старый формат отсчёта: одна видеокарта
+            gpus = [{"name": "", "load": raw.get("gpu_load"), "temp": raw.get("gpu_temp"), "mem_used": 0.0, "mem_total": 0.0, "integrated": False}] \
+                if raw.get("gpu_load") is not None or raw.get("gpu_temp") is not None else []
+        by_name: dict[str, dict] = {}
+        for g in gpus:
+            by_name.setdefault(g["name"], g)
+        manual = (self.cfg.get("gpu") or {}).get("select") or "auto"
+        loads = {n: (g.get("load") or 0.0) for n, g in by_name.items()}
+        sel = self.gpu_sel.update(loads, now, None if manual == "auto" else manual)
+        if sel is None:
+            m.title, m.extra, m.details = "Видеокарта", "", []
+            gpu = self.sm["gpu"].push(None)
+            gpu_t = self.sm["gpu_t"].push(None)
+        else:
+            g = by_name[sel]
+            if sel != getattr(self, "_gpu_shown", sel):
+                self.sm["gpu"].buf.clear(); self.sm["gpu_t"].buf.clear()   # другой адаптер: сглаживание с нуля
+            self._gpu_shown = sel
+            gpu = self.sm["gpu"].push(g.get("load"))
+            gpu_t = self.sm["gpu_t"].push(g.get("temp"))
+            m.title = gpu_title(sel) if sel else "Видеокарта"
+            tot, used = g.get("mem_total", 0.0), g.get("mem_used", 0.0)
+            if tot > 0:
+                m.extra = f"память {fmt_gb(used)} / {fmt_gb(tot)} ГБ"
+            elif used > 16 * 1024 * 1024:
+                m.extra = f"общая память {fmt_gb(used)} ГБ"
+            else:
+                m.extra = ""
+            m.details = [(n, x.get("load"), x.get("temp")) for n, x in by_name.items()]
+        m.percent = gpu
+        m.level = self._lvl("gpu", gpu, th["load"], now)
+        m.info = "—" if gpu_t is None else f"{gpu_t:.0f} °C"
+        m.info_level = self._lvl("gpu_t", gpu_t, th["gpu_temp"], now)
 
     # --- сеть: все адаптеры с трафиком, стековый график ---
     def net_selection(self, adapters: list[dict]) -> list[dict]:

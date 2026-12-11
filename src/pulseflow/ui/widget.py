@@ -209,6 +209,9 @@ class PulseWidget(QWidget):
         if m is not None and m.key == "disk" and m.details:
             lines = [f"{t}: {'—' if b is None else f'{b:.0f} %'}, запись {w}" for t, b, w in m.details]
             QToolTip.showText(gpos, "\n".join(lines), self)
+        elif m is not None and m.key == "gpu" and len(m.details) > 1:
+            lines = [f"{n}: {'—' if l is None else f'{l:.0f} %'}, {'—' if t is None else f'{t:.0f} °C'}" for n, l, t in m.details]
+            QToolTip.showText(gpos, "\n".join(lines), self)
         else:
             QToolTip.hideText()
 

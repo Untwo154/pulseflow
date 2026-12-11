@@ -48,6 +48,9 @@ class Tray:
         act("autohide", "Автоскрытие", app.set_autohide, True, cfg["autohide"]["enabled"])
         act("autostart", "Автозапуск с Windows", app.set_autostart, True, cfg["autostart"])
         self.menu.addSeparator()
+        self.upd_pos = len(self.menu.actions())
+        act("update_now", "", app.updates.show_dialog).setVisible(False)
+        act("update_check", "Проверить обновления", lambda *_: app.updates.check(manual=True))
         act("settings", "Настройки", app.open_settings)
         act("manual", "Руководство по эксплуатации", app.open_manual)
         self.menu.addSeparator()
@@ -82,6 +85,14 @@ class Tray:
             a[key].blockSignals(True); a[key].setChecked(val); a[key].blockSignals(False)
         for v in (0, 25, 50, 75, 85, 100):
             a[f"opacity_{v}"].blockSignals(True); a[f"opacity_{v}"].setChecked(cfg["opacity"] == v); a[f"opacity_{v}"].blockSignals(False)
+
+    def sync_update(self, rel):
+        x = self.actions["update_now"]
+        x.setVisible(rel is not None)
+        if rel is not None:
+            x.setText(f"Доступно обновление {rel.version}…")
+            f = x.font(); f.setBold(True); x.setFont(f)
+        self.icon.setToolTip("PulseFlow" + (f"\nДоступно обновление {rel.version}" if rel is not None else ""))
 
     def _activated(self, reason):
         if reason == QSystemTrayIcon.DoubleClick:

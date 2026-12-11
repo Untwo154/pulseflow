@@ -29,6 +29,8 @@ DEFAULTS: dict = {
         "ram": [70, 85, 95],
     },
     "net": {"include_tunnels": False, "adapters": {}},   # adapters: имя -> {"enabled": None|bool, "label": "", "color": ""}
+    "gpu": {"select": "auto"},   # auto или имя видеокарты
+    "update": {"auto_check": True, "skipped": "", "last_check": 0, "remind_after": 0},
     "layer": "desktop",          # desktop | top
     "click_through": False,
     "locked": False,
@@ -81,6 +83,11 @@ def clamp_config(cfg: dict) -> dict:
     for key, (mw, mh) in MIN_SIZES.items():
         w, h = cfg["sizes"].get(key, DEFAULTS["sizes"][key])
         cfg["sizes"][key] = [max(mw, int(w)), max(mh, int(h))]
+    if not isinstance(cfg.get("gpu"), dict) or not isinstance(cfg["gpu"].get("select"), str):
+        cfg["gpu"] = {"select": "auto"}
+    up = cfg.get("update") if isinstance(cfg.get("update"), dict) else {}
+    cfg["update"] = {"auto_check": bool(up.get("auto_check", True)), "skipped": str(up.get("skipped", "") or ""),
+                     "last_check": float(up.get("last_check", 0) or 0), "remind_after": float(up.get("remind_after", 0) or 0)}
     ah = cfg["autohide"]
     ah["delay_s"] = float(min(2.0, max(0.0, float(ah.get("delay_s", 0.4)))))
     ah["show_s"] = float(min(60.0, max(1.0, float(ah.get("show_s", 10)))))

@@ -80,12 +80,22 @@ Filename: "{sys}\sc.exe"; Parameters: "description {#SvcName} ""PulseFlow: да�
 Filename: "{sys}\sc.exe"; Parameters: "failure {#SvcName} reset= 86400 actions= restart/5000/restart/5000/none/0"; Flags: runhidden waituntilterminated
 Filename: "{sys}\sc.exe"; Parameters: "start {#SvcName}"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Запустить PulseFlow"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; обновление из самого виджета (параметр /RELAUNCH): после тихой установки запустить виджет снова от пользователя
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: RelaunchRequested
 
 [UninstallRun]
 Filename: "{sys}\sc.exe"; Parameters: "stop {#SvcName}"; Flags: runhidden waituntilterminated; RunOnceId: "StopSvc"
 Filename: "{sys}\sc.exe"; Parameters: "delete {#SvcName}"; Flags: runhidden waituntilterminated; RunOnceId: "DelSvc"
 
 [Code]
+function RelaunchRequested: Boolean;
+var I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/RELAUNCH') = 0 then Result := True;
+end;
+
 function ConfirmPawnIO: Boolean;
 begin
   if WizardSilent then begin Result := True; Exit; end;

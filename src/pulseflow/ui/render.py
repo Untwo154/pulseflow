@@ -21,6 +21,21 @@ def _font(base_pt: float, k: float, bold=False) -> QFont:
     return f
 
 
+def _fit_text(p: QPainter, r: QRectF, flags, text: str, font: QFont):
+    """Текст в одну строку: при нехватке ширины шрифт уменьшается (не меньше 70 %), затем обрезается многоточием."""
+    f = QFont(font)
+    base = f.pointSizeF()
+    while True:
+        p.setFont(f)
+        fm = p.fontMetrics()
+        if fm.horizontalAdvance(text) <= r.width() or f.pointSizeF() <= max(6.0, base * 0.7):
+            break
+        f.setPointSizeF(max(6.0, f.pointSizeF() - 0.5))
+    if p.fontMetrics().horizontalAdvance(text) > r.width():
+        text = p.fontMetrics().elidedText(text, Qt.ElideRight, int(r.width()))
+    p.drawText(r, flags, text)
+
+
 def _pct(v, m=None) -> str:
     if m is not None and m.big is not None:
         return m.big                       # сеть: скорость
@@ -147,18 +162,19 @@ def _paint_bars(p, rect, metrics, cfg, s, vertical):
         for i, m in enumerate(metrics):
             c = QRectF(inner.left() + i * (cw + gap), inner.top(), cw, inner.height())
             col = _color(m.level)
-            p.setFont(f_title); p.setPen(TEXT)
-            p.drawText(QRectF(c.left(), c.top(), c.width(), 18 * s), Qt.AlignLeft | Qt.AlignVCenter, m.title)
             p.setFont(f_info); p.setPen(_color(m.info_level) if m.key in ("cpu", "gpu") and m.info != "—" else TEXT)
+            info_w = p.fontMetrics().horizontalAdvance(m.info) + 6 * s
             p.drawText(QRectF(c.left(), c.top(), c.width(), 18 * s), Qt.AlignRight | Qt.AlignVCenter, m.info)
+            p.setPen(TEXT)
+            _fit_text(p, QRectF(c.left(), c.top(), c.width() - info_w, 18 * s), Qt.AlignLeft | Qt.AlignVCenter, m.title, f_title)
             p.setFont(f_big); p.setPen(col if m.percent is not None else DIM)
             bigf = f_big if m.big is None or len(m.big) < 7 else _font(fpt, 1.4 * s, True)
             p.setFont(bigf)
             p.drawText(QRectF(c.left(), c.top() + 20 * s, c.width(), 32 * s), Qt.AlignLeft | Qt.AlignVCenter, _pct(m.percent, m))
-            ex = QRectF(c.left() + c.width() * 0.45, c.top() + 20 * s, c.width() * 0.55, 32 * s)
+            ex = QRectF(c.left() + c.width() * 0.40, c.top() + 20 * s, c.width() * 0.60, 32 * s)
             if m.extra:
-                p.setFont(_font(fpt, 0.75 * s)); p.setPen(DIM)
-                p.drawText(ex, Qt.AlignRight | Qt.AlignVCenter, m.extra)
+                p.setPen(DIM)
+                _fit_text(p, ex, Qt.AlignRight | Qt.AlignVCenter, m.extra, _font(fpt, 0.75 * s))
             elif m.legend:
                 _legend(p, QRectF(c.left(), c.top() + 50 * s, c.width(), 13 * s), m.legend, _font(fpt, 0.75 * s), s)
             bar_h = 4 * s
@@ -179,10 +195,11 @@ def _paint_bars(p, rect, metrics, cfg, s, vertical):
         for i, m in enumerate(metrics):
             r = QRectF(inner.left(), inner.top() + i * (rh + gap), inner.width(), rh)
             col = _color(m.level)
-            p.setFont(f_title); p.setPen(TEXT)
-            p.drawText(QRectF(r.left(), r.top(), r.width(), 16 * s), Qt.AlignLeft | Qt.AlignVCenter, m.title)
             p.setFont(f_info); p.setPen(_color(m.info_level) if m.key in ("cpu", "gpu") and m.info != "—" else TEXT)
+            info_w = p.fontMetrics().horizontalAdvance(m.info) + 6 * s
             p.drawText(QRectF(r.left(), r.top(), r.width(), 16 * s), Qt.AlignRight | Qt.AlignVCenter, m.info)
+            p.setPen(TEXT)
+            _fit_text(p, QRectF(r.left(), r.top(), r.width() - info_w, 16 * s), Qt.AlignLeft | Qt.AlignVCenter, m.title, f_title)
             f_mid = _font(fpt, 1.4 * s, True)
             p.setFont(f_mid); p.setPen(col if m.percent is not None else DIM)
             left_w = 76 * s
@@ -195,8 +212,8 @@ def _paint_bars(p, rect, metrics, cfg, s, vertical):
             top_off = 18 * s + (12 * s if (m.extra or m.legend) else 0)
             sp = QRectF(sx, r.top() + top_off, r.right() - sx, r.height() - top_off - bar_h - 3 * s)
             if m.extra:
-                p.setFont(_font(fpt, 0.72 * s)); p.setPen(DIM)
-                p.drawText(QRectF(sx, r.top() + 16 * s, r.right() - sx, 12 * s), Qt.AlignRight | Qt.AlignVCenter, m.extra)
+                p.setPen(DIM)
+                _fit_text(p, QRectF(sx, r.top() + 16 * s, r.right() - sx, 12 * s), Qt.AlignRight | Qt.AlignVCenter, m.extra, _font(fpt, 0.72 * s))
             elif m.legend:
                 _legend(p, QRectF(sx, r.top() + 16 * s, r.right() - sx, 12 * s), m.legend, _font(fpt, 0.72 * s), s)
             if m.key == "net":
@@ -246,14 +263,14 @@ def _paint_rings(p, rect, metrics, cfg, s, vertical):
         k = min(1.0, d / (72 * s)) * (1.25 if len(txt) <= 5 else 0.85)
         p.setFont(_font(fpt, k * s, True))
         p.drawText(QRectF(ring.left() + 2, ring.top() + d * 0.22, d - 4, d * 0.36), Qt.AlignCenter, txt)
-        p.setPen(DIM); p.setFont(_font(fpt, 0.65 * s))
-        p.drawText(QRectF(ring.left(), ring.top() + d * 0.56, d, d * 0.2), Qt.AlignCenter, m.title)
+        p.setPen(DIM)
+        _fit_text(p, QRectF(ring.left() + d * 0.15, ring.top() + d * 0.56, d * 0.70, d * 0.2), Qt.AlignCenter, m.title, _font(fpt, 0.65 * s))
         p.setFont(_font(fpt, 0.8 * s, True))
         p.setPen(_color(m.info_level) if m.key in ("cpu", "gpu") and m.info != "—" else TEXT)
         p.drawText(QRectF(c.left(), ring.bottom() + 4 * s, c.width(), 18 * s), Qt.AlignHCenter | Qt.AlignTop, m.info)
         if m.extra:
-            p.setPen(DIM); p.setFont(_font(fpt, 0.72 * s))
-            p.drawText(QRectF(c.left(), ring.bottom() + 18 * s, c.width(), 16 * s), Qt.AlignHCenter | Qt.AlignTop, m.extra)
+            p.setPen(DIM)
+            _fit_text(p, QRectF(c.left(), ring.bottom() + 18 * s, c.width(), 16 * s), Qt.AlignHCenter | Qt.AlignTop, m.extra, _font(fpt, 0.72 * s))
         elif m.legend:
             _legend(p, QRectF(c.left(), ring.bottom() + 18 * s, c.width(), 16 * s), m.legend, _font(fpt, 0.72 * s), s, center=True)
         if vertical and i < n - 1:

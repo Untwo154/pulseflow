@@ -10,7 +10,7 @@ excl = ["tkinter", "numpy", "matplotlib", "PySide6.QtNetwork", "PySide6.QtQml", 
         "PySide6.QtPdf", "PySide6.QtSql", "PySide6.QtTest", "PySide6.QtOpenGL", "PySide6.QtDBus", "PySide6.QtSvg", "win32com", "pythoncom", "pywintypes"]
 a = Analysis([str(project / "scripts" / "run_pulseflow.py")], pathex=[str(src)], datas=datas,
              hiddenimports=["pulseflow.app", "pulseflow.ui.tray", "pulseflow.ui.widget", "pulseflow.ui.render",
-                            "pulseflow.sources.pdh", "pulseflow.sources.nvml", "pulseflow.sources.shm", "pulseflow.collector"],
+                            "pulseflow.sources.pdh", "pulseflow.sources.nvml", "pulseflow.sources.shm", "pulseflow.sources.gpu", "pulseflow.updater", "pulseflow.ui.update", "pulseflow.collector"],
              excludes=excl, noarchive=False)
 # лишние модули Qt из сборки (меньше размер и память)
 drop = ("Qt6Network", "Qt6Qml", "Qt6Quick", "Qt6Pdf", "Qt6OpenGL", "Qt6Svg", "Qt6VirtualKeyboard", "opengl32sw", "Qt6Sql", "Qt6Test")

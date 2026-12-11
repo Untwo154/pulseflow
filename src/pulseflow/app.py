@@ -2,6 +2,7 @@
 
   PulseFlow.exe                   виджет и значок в трее
   PulseFlow.exe --self-test       проверка без окна на экране (QT_QPA_PLATFORM=offscreen), код 0 при успехе
+  PulseFlow.exe --check-update    один запрос последнего релиза на GitHub (только чтение, без загрузки)
   PulseFlow.exe --probe           один отсчёт реальных источников (PDH, NVML, служба) в консоль, JSON
   PulseFlow.exe --render DIR      offscreen-картинки видов в DIR (демо-данные)
   PulseFlow.exe --demo            виджет на синтетических данных
@@ -26,7 +27,8 @@ class PulseApp:
     """collector: объект с sample()/close() (синхронный режим, тесты) или, при threaded=True, функция-фабрика,
     создающая коллектор внутри потока опроса."""
 
-    def __init__(self, qapp, cfg: dict, collector, with_tray: bool = True, threaded: bool = False):
+    def __init__(self, qapp, cfg: dict, collector, with_tray: bool = True, threaded: bool = False,
+                 update_fetch=None, update_execute=None):
         from PySide6.QtCore import QTimer
         from PySide6.QtGui import QIcon
 
@@ -43,6 +45,8 @@ class PulseApp:
         self.autohide = AutoHide(self)
         self.sampler = self.bridge = None
         self.tray = None
+        from pulseflow.ui.update import UpdateManager
+        self.updates = UpdateManager(self, fetch=update_fetch, execute=update_execute)
         if with_tray:
             from pulseflow.ui.tray import Tray
             ico = resource_path("icons", "pulseflow.ico")
@@ -155,6 +159,10 @@ class PulseApp:
         self.cfg["metrics"] = [m for m in order if m in cfgmod.METRICS] or list(cfgmod.METRICS)
         self.push_metrics(); self.save()
 
+    def set_gpu_select(self, name: str):
+        self.cfg["gpu"] = {"select": name or "auto"}
+        self.reprocess(); self.save()
+
     def set_edit_mode(self, on: bool):
         self.widget.set_edit_mode(bool(on))
 
@@ -203,9 +211,11 @@ class PulseApp:
     def restore_config(self, snap: dict, closing: bool = False):
         import copy
         pos, mon = copy.deepcopy(self.cfg["positions"]), self.cfg.get("monitor", "")
+        upd = {k: self.cfg["update"][k] for k in ("skipped", "last_check", "remind_after")}
         self.cfg.clear()
         self.cfg.update(copy.deepcopy(snap))
         self.cfg["positions"], self.cfg["monitor"] = pos, mon
+        self.cfg["update"].update(upd)      # пропуск версии и время проверки не откатываются отменой настроек
         self.widget.apply_flags(); self.widget.apply_size(); self.widget.keep_inside()
         self.push_metrics(); self.widget.update()
         self.autohide.configure()
@@ -221,6 +231,7 @@ class PulseApp:
 
     def quit(self, *_):
         self.timer.stop()
+        self.updates.timer.stop()
         self.autohide.timer.stop()
         self.widget.remember_position()
         self.save(force=True)
@@ -286,6 +297,8 @@ def self_test() -> int:
             report["sources"]["disks"] = list((raw.get("disks") or {}).keys())
             report["sources"]["net_adapters"] = [(a["name"], round(a["rx"] + a["tx"]), a["link"]) for a in (raw.get("net") or {}).get("adapters", [])]
             report["sources"]["mem"] = raw.get("mem")
+            report["sources"]["gpus"] = [(g["name"], g["vendor"], None if g["load"] is None else round(g["load"], 1), g["temp"],
+                                          round(g["mem_used"] / 2 ** 20), round(g["mem_total"] / 2 ** 20)) for g in raw.get("gpus", [])]
             col.close()
         except Exception as e:
             report["sources"] = {"error": repr(e)}
@@ -343,6 +356,21 @@ def self_test() -> int:
         sp.stop()
         report["checks"]["sampler_thread"] = bool(got) and "error" not in got[0]
         ok &= report["checks"]["sampler_thread"]
+        # видеокарты и обновления: проверка на подставных данных, без сети
+        from pulseflow import updater
+        app.tick()
+        report["checks"]["gpu_tile"] = app.proc.metrics["gpu"].title.startswith("GPU ") and app.proc.metrics["gpu"].percent is not None
+        ok &= report["checks"]["gpu_tile"]
+        fake = {"tag_name": "v99.0.0", "draft": False, "prerelease": False, "body": "x", "html_url": updater.RELEASES_PAGE,
+                "assets": [{"name": "PulseFlow-Setup-99.0.0.exe", "size": 1, "digest": "sha256:" + "a" * 64,
+                            "browser_download_url": updater.ALLOWED_PREFIX + "v99.0.0/PulseFlow-Setup-99.0.0.exe"}]}
+        rel = updater.check_latest(__version__, lambda u: json.dumps(fake).encode())
+        report["checks"]["updater_parse"] = bool(rel and rel.version == "99.0.0" and updater.expected_sha256(rel)[0] == "a" * 64)
+        ok &= report["checks"]["updater_parse"]
+        dlg = app.open_settings()
+        report["checks"]["settings_updates_tab"] = any(dlg.tabs.tabText(i) == "Обновления" for i in range(dlg.tabs.count()))
+        dlg.cancel()
+        ok &= report["checks"]["settings_updates_tab"]
         app.timer.stop()
         app.widget.close()
         os.environ.pop("PULSEFLOW_CONFIG_DIR", None)
@@ -361,10 +389,25 @@ def probe() -> int:
     r = out[-1]
     r["pdh_errors"] = c.q.errors
     r["nvml"] = {"name": c.nvml.name, "error": c.nvml.error}
+    r["gpu_adapters"] = c.adapters
     r["sensors_mapping"] = c.sensors.name
     r["sensors"] = {k: v for k, v in (c.last_sensors or {}).items() if k != "entries"}
     c.close()
     print(json.dumps(r, ensure_ascii=False, indent=1, default=str))
+    return 0
+
+
+def check_update_cli() -> int:
+    """Один запрос списка релизов (только чтение): ничего не скачивает и не устанавливает."""
+    from pulseflow import updater
+    try:
+        rel = updater.check_latest(__version__)
+    except updater.UpdateError as e:
+        print(json.dumps({"installed": __version__, "error": str(e)}, ensure_ascii=False)); return 1
+    print(json.dumps({"installed": __version__, "update_available": rel is not None,
+                      "latest": None if rel is None else {"version": rel.version, "asset": rel.asset_name, "size": rel.asset_size,
+                                                           "sha256_source": "SHA256SUMS.txt" if rel.sums_url else ("digest" if rel.digest else "нет")}},
+                     ensure_ascii=False, indent=1))
     return 0
 
 
@@ -379,6 +422,8 @@ def main(argv: list[str]) -> int:
         return self_test()
     if "--probe" in argv:
         return probe()
+    if "--check-update" in argv:
+        return check_update_cli()
     if "--render" in argv:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
@@ -398,4 +443,5 @@ def main(argv: list[str]) -> int:
     demo = "--demo" in argv
     app = PulseApp(qapp, cfg, lambda: make_collector(demo=demo), threaded=True)
     app.start()
+    app.updates.start()
     return qapp.exec()

@@ -41,7 +41,7 @@ for _ in range(59):
 # окно настроек: вкладки
 dlg = app.open_settings()
 dlg.resize(640, 520)
-for i, name in enumerate(("view", "metrics", "thresholds", "network", "behaviour")):
+for i, name in enumerate(("view", "metrics", "thresholds", "network", "behaviour", "updates")):
     dlg.tabs.setCurrentIndex(i)
     q.processEvents()
     dlg.grab().save(str(out / f"preview_settings_{name}.png"))
@@ -74,4 +74,45 @@ for state in ("hidden", "shown"):
     p.setPen(QColor(255, 255, 255)); p.drawText(10, H - 12, "Автоскрытие: " + ("СКРЫТ" if state == "hidden" else "ПОКАЗАН (мышь над областью)"))
     p.end()
     img.save(str(out / f"preview_autohide_{state}.png"))
+
+# --- 0.2.2: видеокарты AMD, обновление ---
+import json, time
+from pulseflow import updater
+from pulseflow.ui.update import UpdateDialog
+def gpu(name, vendor, load, temp, used, total):
+    return {"luid": hash(name) & 0xFFFF, "name": name, "vendor": vendor, "load": load, "temp": temp, "mem_used": used, "mem_total": total, "integrated": total == 0}
+GB = 1024 ** 3
+amd = {"gpus": [gpu("AMD Radeon(TM) Graphics", "amd", 4.0, None, 0.5 * GB, 0.0), gpu("AMD Radeon RX 7800 XT", "amd", 63.0, 68.0, 7.4 * GB, 16 * GB)]}
+base = DemoCollector().sample()
+for k in ("gpu_load", "gpu_temp"):
+    base.pop(k, None)
+base.update(amd)
+cfg2 = config.load()
+p2 = __import__("pulseflow.model", fromlist=["Processor"]).Processor(cfg2)
+for i in range(60):
+    p2.feed(base, now=float(i))
+for view in ("bars", "rings"):
+    cfg2["view"] = view
+    w, h = cfg2["sizes"][f"{view}.horizontal"]
+    img = QImage(w + 40, h + 40, QImage.Format_ARGB32); img.fill(QColor(40, 58, 92))
+    p = QPainter(img); p.translate(20, 20)
+    render.paint(p, QRectF(0, 0, w, h), [p2.metrics[k] for k in cfg2["metrics"]], cfg2); p.end()
+    img.save(str(out / f"preview_gpu_amd_{view}.png"))
+notes = (Path(__file__).resolve().parents[1] / "docs" / "release-notes-0.2.2.md").read_text(encoding="utf-8")
+body = notes.split("## Установка")[0].split("\n", 2)[2].strip()
+rel = updater.Release(version="0.2.2", tag="v0.2.2", body=body, page=updater.RELEASES_PAGE, asset_name="PulseFlow-Setup-0.2.2.exe",
+                      asset_url=updater.ALLOWED_PREFIX + "v0.2.2/PulseFlow-Setup-0.2.2.exe", asset_size=70_000_000, digest="sha256:" + "0" * 64)
+app.updates.release = rel
+d = UpdateDialog(app.updates, rel); d.resize(640, 520); q.processEvents()
+d.grab().save(str(out / "preview_update_dialog.png"))
+d.info.setText("Загрузка: 31,4 из 69,8 МБ"); d.bar.setVisible(True); d.bar.setRange(0, 1000); d.bar.setValue(450); d.b_go.setEnabled(False); q.processEvents()
+d.grab().save(str(out / "preview_update_dialog_download.png"))
+d.close()
+# меню трея с пунктом обновления
+from PySide6.QtGui import QIcon
+from pulseflow.ui.tray import Tray
+app.tray = Tray(app, QIcon())
+app.tray.sync_update(rel)
+app.tray.menu.adjustSize(); q.processEvents()
+app.tray.menu.grab().save(str(out / "preview_tray_menu_update.png"))
 print("ok")

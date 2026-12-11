@@ -73,6 +73,7 @@ class SettingsDialog(QDialog):
         self._tab_thresholds()
         self._tab_network()
         self._tab_behaviour()
+        self._tab_updates()
         bt = QHBoxLayout()
         self.btn_defaults = QPushButton("По умолчанию")
         self.btn_apply = QPushButton("Применить")
@@ -120,6 +121,12 @@ class SettingsDialog(QDialog):
         lay.addWidget(self.lst, 1)
         self.lst.itemChanged.connect(lambda _i: self._metrics_changed())
         self.lst.model().rowsMoved.connect(lambda *a: self._metrics_changed())
+        gl = QHBoxLayout()
+        gl.addWidget(QLabel("Видеокарта в плитке:"))
+        self.c_gpu = QComboBox()
+        gl.addWidget(self.c_gpu, 1)
+        lay.addLayout(gl)
+        self.c_gpu.currentIndexChanged.connect(lambda _i: self._guard(lambda: self._gpu_changed()))
         self.tabs.addTab(w, "Показатели")
 
     def _tab_thresholds(self):
@@ -265,6 +272,50 @@ class SettingsDialog(QDialog):
         for d in (self.d_delay, self.d_show, self.d_fade):
             d.valueChanged.connect(lambda _v: self._guard(lambda: self._ah_changed()))
 
+    def _tab_updates(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        self.k_upd = QCheckBox("Автоматически проверять обновления (при запуске и раз в сутки)")
+        lay.addWidget(self.k_upd)
+        self.l_ver = QLabel()
+        lay.addWidget(self.l_ver)
+        row = QHBoxLayout()
+        self.b_check = QPushButton("Проверить сейчас")
+        row.addWidget(self.b_check); row.addStretch(1)
+        lay.addLayout(row)
+        self.l_upd = QLabel(); self.l_upd.setWordWrap(True)
+        lay.addWidget(self.l_upd)
+        self.b_unskip = QPushButton("Снова предлагать пропущенную версию")
+        lay.addWidget(self.b_unskip)
+        note = QLabel("Проверка читает публичные релизы github.com/Untwo154/pulseflow без токенов. Скачивание и установка "
+                      "выполняются только по вашей кнопке; установщик проверяется по SHA256 из релиза.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        lay.addStretch(1)
+        self.tabs.addTab(w, "Обновления")
+        self.k_upd.toggled.connect(lambda v: self._guard(lambda: self._upd_toggled(v)))
+        self.b_check.clicked.connect(lambda: (self.app.updates.check(manual=True), self.refresh_update()))
+        self.b_unskip.clicked.connect(self._unskip)
+
+    def _upd_toggled(self, v):
+        self.cfg["update"]["auto_check"] = bool(v)
+        if v:
+            self.app.updates.start()
+        else:
+            self.app.updates.timer.stop()
+
+    def _unskip(self):
+        self.cfg["update"]["skipped"] = ""
+        self.refresh_update()
+
+    def refresh_update(self):
+        from pulseflow import __version__
+        sk = self.cfg["update"]["skipped"]
+        self.l_ver.setText(f"Установленная версия: {__version__}")
+        self.l_upd.setText(self.app.updates.status + (f"\nПропущена версия {sk}" if sk else ""))
+        self.b_unskip.setVisible(bool(sk))
+        self.b_check.setEnabled(not self.app.updates.busy)
+
     # --- обработчики ---
     def _guard(self, fn):
         if self._building:
@@ -289,6 +340,20 @@ class SettingsDialog(QDialog):
             self.refresh()
             return
         self.app.set_metrics(order)
+
+    def _fill_gpu(self):
+        sel = (self.cfg.get("gpu") or {}).get("select", "auto")
+        names = [g["name"] for g in (self.app.last_raw.get("gpus") or [])]
+        if sel != "auto" and sel not in names:
+            names.append(sel)
+        self.c_gpu.clear()
+        self.c_gpu.addItem("Авто (с наибольшей загрузкой)", "auto")
+        for n in dict.fromkeys(names):
+            self.c_gpu.addItem(n, n)
+        self.c_gpu.setCurrentIndex(max(0, self.c_gpu.findData(sel)))
+
+    def _gpu_changed(self):
+        self.app.set_gpu_select(self.c_gpu.currentData() or "auto")
 
     def _th_changed(self, key):
         vals = sorted(s.value() for s in self.th[key])
@@ -337,6 +402,9 @@ class SettingsDialog(QDialog):
             for name in self.app.monitor_names():
                 self.c_monitor.addItem(name, name)
             self.c_monitor.setCurrentIndex(max(0, self.c_monitor.findData(c.get("monitor", ""))))
+            self._fill_gpu()
+            self.k_upd.setChecked(c["update"]["auto_check"])
+            self.refresh_update()
             self._fill_net()
             self.k_click.setChecked(c["click_through"])
             self.k_lock.setChecked(c["locked"])

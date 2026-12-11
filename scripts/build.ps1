@@ -52,6 +52,8 @@ New-Item -ItemType Directory -Force $Rel | Out-Null
 Copy-Item (Join-Path $Dist "PulseFlow-Setup-$ver.exe") $Rel
 Copy-Item $ManPdf (Join-Path $Rel "Руководство по эксплуатации PulseFlow $ver.pdf")
 Copy-Item (Join-Path $Project "README.md") (Join-Path $Rel "README.md")
+$Notes = Join-Path $Project "docs\release-notes-$ver.md"
+if (Test-Path $Notes) { Copy-Item $Notes $Rel }
 $sums = Get-ChildItem -LiteralPath $Rel -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
 [IO.File]::WriteAllLines((Join-Path $Rel "SHA256SUMS.txt"), $sums, (New-Object Text.UTF8Encoding($false)))
 $sums
