@@ -1,0 +1,16 @@
+# временные артефакты сборки и тестов (удаляются после каждого прогона)
+build/
+dist/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+service/PulseFlowSensors/bin/
+service/PulseFlowSensors/obj/
+resources/docs/manual.pdf
+resources/docs/manual.docx
+resources/bin/
+*.log
+# готовые выпуски вне git
+Выпуски/
+*.bundle
