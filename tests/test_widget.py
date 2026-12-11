@@ -44,6 +44,7 @@ def test_view_switch_and_toggle_and_save(qapp):
 
 def test_position_remembered_per_monitor(qapp):
     app = make(qapp)
+    app.cfg["sizes"]["bars.horizontal"] = [500, 170]; app.widget.apply_size()
     app.widget.move(40, 200)
     app.widget.remember_position()
     name = app.widget.screen().name()

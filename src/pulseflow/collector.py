@@ -6,7 +6,37 @@ import random
 import sys
 import time
 
-from pulseflow.model import is_physical_ethernet
+
+
+def memory_info(swap_usage_pct) -> dict | None:
+    """Память: GlobalMemoryStatusEx; файл подкачки: PDH «Paging File % Usage» и размер из GetPerformanceInfo. Без прав администратора."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class MEMSTAT(ctypes.Structure):
+        _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD), ("ullTotalPhys", ctypes.c_uint64),
+                    ("ullAvailPhys", ctypes.c_uint64), ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64),
+                    ("ullTotalVirtual", ctypes.c_uint64), ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+
+    class PERF(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("CommitTotal", ctypes.c_size_t), ("CommitLimit", ctypes.c_size_t), ("CommitPeak", ctypes.c_size_t),
+                    ("PhysicalTotal", ctypes.c_size_t), ("PhysicalAvailable", ctypes.c_size_t), ("SystemCache", ctypes.c_size_t),
+                    ("KernelTotal", ctypes.c_size_t), ("KernelPaged", ctypes.c_size_t), ("KernelNonpaged", ctypes.c_size_t),
+                    ("PageSize", ctypes.c_size_t), ("HandleCount", wintypes.DWORD), ("ProcessCount", wintypes.DWORD), ("ThreadCount", wintypes.DWORD)]
+
+    ms = MEMSTAT(); ms.dwLength = ctypes.sizeof(MEMSTAT)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+        return None
+    total, used = float(ms.ullTotalPhys), float(ms.ullTotalPhys - ms.ullAvailPhys)
+    swap_total = 0.0
+    pi = PERF(); pi.cb = ctypes.sizeof(PERF)
+    if ctypes.windll.psapi.GetPerformanceInfo(ctypes.byref(pi), pi.cb):
+        swap_total = max(0.0, float(pi.CommitLimit - pi.PhysicalTotal) * pi.PageSize)
+    swap_used = swap_total * (swap_usage_pct or 0.0) / 100.0
+    return {"load": used / total * 100.0 if total else 0.0, "used": used, "total": total,
+            "swap_used": swap_used, "swap_total": swap_total}
 
 
 class Collector:
@@ -23,6 +53,7 @@ class Collector:
         self.q.add("net_rx", r"\Network Interface(*)\Bytes Received/sec")
         self.q.add("net_tx", r"\Network Interface(*)\Bytes Sent/sec")
         self.q.add("net_bw", r"\Network Interface(*)\Current Bandwidth")
+        self.q.add("swap_usage", r"\Paging File(_Total)\% Usage")
         self.q.collect()
         self.nvml = Nvml()
         self.sensors = SensorsReader()
@@ -42,16 +73,14 @@ class Collector:
             busy = None if name not in idle else max(0.0, min(100.0, 100.0 - idle[name]))
             disks[name] = {"write_bps": w, "busy": busy}
         rx, tx, bw = self.q.array("net_rx"), self.q.array("net_tx"), self.q.array("net_bw")
-        phys = [n for n in bw if is_physical_ethernet(n) and bw.get(n, 0) > 0]
-        net = None
-        if phys:
-            net = {"rx_Bps": sum(rx.get(n, 0.0) for n in phys), "tx_Bps": sum(tx.get(n, 0.0) for n in phys),
-                   "link_bps": max(bw[n] for n in phys), "adapters": phys}
+        names = set(bw) | set(rx) | set(tx)
+        net = {"adapters": [{"name": n, "rx": rx.get(n, 0.0), "tx": tx.get(n, 0.0), "link": bw.get(n, 0.0)} for n in sorted(names)]}
+        mem = memory_info(self.q.value("swap_usage"))
         gl, gt = self.nvml.read()
         s = self.sensors.read()
         self.last_sensors = s
         return {"cpu_load": cpu, "cpu_temp": (s or {}).get("cpu_temp"), "gpu_load": gl, "gpu_temp": gt,
-                "disks": disks, "net": net, "service": self.sensors.status, "all_net": sorted(bw)}
+                "disks": disks, "net": net, "mem": mem, "service": self.sensors.status, "all_net": sorted(names)}
 
     def close(self):
         self.q.close()
@@ -76,7 +105,11 @@ class DemoCollector:
             "gpu_load": wave(25, 6, 7), "gpu_temp": 43 + r.uniform(-1, 1),
             "disks": {"0 C:": {"write_bps": 3e6, "busy": wave(5, 3, 3)},
                       "1 D:": {"write_bps": 1.2 * 1024 ** 3, "busy": wave(67, 10, 4)}},
-            "net": {"rx_Bps": 142e6 / 8, "tx_Bps": 36e6 / 8, "link_bps": 142e6 / 0.18},
+            "net": {"adapters": [{"name": "Realtek Gaming 2.5GbE Family Controller", "rx": 142e6 / 8 * (0.8 + 0.2 * math.sin(t / 3)), "tx": 36e6 / 8, "link": 1e9},
+                                 {"name": "TP-Link Wireless USB Adapter", "rx": 26e6 / 8 * (1 + 0.3 * math.sin(t / 5)), "tx": 4e6 / 8, "link": 300e6},
+                                 {"name": "tun_incy", "rx": 120e6 / 8, "tx": 30e6 / 8, "link": 100e9}]},
+            "mem": {"load": 38.0 + 3 * math.sin(t / 9), "used": 12.1 * 1024 ** 3, "total": 31.9 * 1024 ** 3,
+                    "swap_used": 1.4 * 1024 ** 3, "swap_total": 4.0 * 1024 ** 3},
             "service": "служба датчиков работает" if self.service else "служба датчиков не запущена",
         }
 

@@ -1,7 +1,9 @@
 """Окно виджета: без рамки, полупрозрачное, перетаскивание, прилипание к краям, положение по мониторам."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt, Signal
+import sys
+
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QGuiApplication, QPainter
 from PySide6.QtWidgets import QToolTip, QWidget
 
@@ -45,6 +47,9 @@ class PulseWidget(QWidget):
         self._drag: QPoint | None = None
         self._resize_edge: str | None = None
         self._last_sig = None
+        self.autohidden = False
+        self.temp_top = False
+        self._anim: QVariantAnimation | None = None
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
@@ -210,3 +215,66 @@ class PulseWidget(QWidget):
         else:
             i = int(pos.x() / max(1, self.width()) * n)
         return self.metrics[max(0, min(n - 1, i))]
+
+    # --- слой, возврат после «Показать рабочий стол», плавное появление ---
+    def layer_is_top(self) -> bool:
+        return self.cfg["layer"] == "top" or self.temp_top
+
+    def reassert_layer(self):
+        """Поставить окно на свой слой (внизу над обоями или поверх окон) без активации. Только Windows."""
+        if sys.platform != "win32" or not self.isVisible():
+            return
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        after = wintypes.HWND(-1 if self.layer_is_top() else 1)  # HWND_TOPMOST / HWND_BOTTOM
+        u.SetWindowPos(wintypes.HWND(int(self.winId())), after, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010 | 0x0040)
+
+    def set_temp_top(self, on: bool):
+        self.temp_top = bool(on)
+        self.reassert_layer()
+
+    def ensure_visible(self) -> bool:
+        """Вернуть виджет, если его скрыла система (Win+D). Скрытое автоскрытием или из трея не трогает."""
+        if self.autohidden or not self.cfg.get("visible", True):
+            return False
+        changed = False
+        if self.isMinimized():
+            self.showNormal(); changed = True
+        elif not self.isVisible():
+            self.show(); changed = True
+        self.reassert_layer()
+        return changed
+
+    def fade(self, show: bool, seconds: float):
+        if self._anim is not None:
+            self._anim.stop()
+            self._anim = None
+        if show:
+            if not self.isVisible():
+                self.setWindowOpacity(0.0 if seconds > 0 else 1.0)
+                self.show()
+            self.reassert_layer()
+            start, end = self.windowOpacity(), 1.0
+        else:
+            start, end = self.windowOpacity(), 0.0
+        if seconds <= 0 or abs(start - end) < 1e-3:
+            self._fade_done(show)
+            return
+        a = QVariantAnimation(self)
+        a.setStartValue(float(start)); a.setEndValue(float(end)); a.setDuration(int(seconds * 1000))
+        a.valueChanged.connect(lambda v: self.setWindowOpacity(float(v)))
+        a.finished.connect(lambda: self._fade_done(show))
+        self._anim = a
+        a.start()
+
+    def _fade_done(self, show: bool):
+        self._anim = None
+        if show:
+            self.setWindowOpacity(1.0)
+        else:
+            self.setWindowOpacity(0.0)
+            self.hide()
+            self.setWindowOpacity(1.0)
+            self.temp_top = False

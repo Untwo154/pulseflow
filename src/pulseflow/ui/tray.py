@@ -29,35 +29,63 @@ class Tray:
         act("top", "Поверх всех окон", app.set_top, True, cfg["layer"] == "top")
         act("click", "Сквозной щелчок", app.set_click_through, True, cfg["click_through"])
         self.menu.addSeparator()
+        self.monitor_menu = self.menu.addMenu("Монитор")
+        self.monitor_menu.aboutToShow.connect(self.rebuild_monitors)
+        self.monitor_actions: list = []
         mv = self.menu.addMenu("Вид")
-        g1 = QActionGroup(mv)
+        self.g_view = QActionGroup(mv)
         for key, text in (("bars", "Мини-графики"), ("rings", "Кольца")):
-            x = act("view_" + key, text, lambda _=False, k=key: app.set_view(k), True, cfg["view"] == key, mv)
-            g1.addAction(x)
+            self.g_view.addAction(act("view_" + key, text, lambda _=False, k=key: app.set_view(k), True, cfg["view"] == key, mv))
         mo = self.menu.addMenu("Расположение")
-        g2 = QActionGroup(mo)
+        self.g_orient = QActionGroup(mo)
         for key, text in (("horizontal", "Горизонтально"), ("vertical", "Вертикально")):
-            x = act("orient_" + key, text, lambda _=False, k=key: app.set_orientation(k), True, cfg["orientation"] == key, mo)
-            g2.addAction(x)
+            self.g_orient.addAction(act("orient_" + key, text, lambda _=False, k=key: app.set_orientation(k), True, cfg["orientation"] == key, mo))
         mp = self.menu.addMenu("Прозрачность фона")
-        g3 = QActionGroup(mp)
+        self.g_op = QActionGroup(mp)
         for v in (0, 25, 50, 75, 85, 100):
-            x = act(f"opacity_{v}", f"{100 - v} %", lambda _=False, k=v: app.set_opacity(k), True, cfg["opacity"] == v, mp)
-            g3.addAction(x)
+            self.g_op.addAction(act(f"opacity_{v}", f"{100 - v} %", lambda _=False, k=v: app.set_opacity(k), True, cfg["opacity"] == v, mp))
         act("edit", "Режим правки", app.set_edit_mode, True, False)
+        act("autohide", "Автоскрытие", app.set_autohide, True, cfg["autohide"]["enabled"])
+        act("autostart", "Автозапуск с Windows", app.set_autostart, True, cfg["autostart"])
         self.menu.addSeparator()
+        act("settings", "Настройки", app.open_settings)
         act("manual", "Руководство по эксплуатации", app.open_manual)
         self.menu.addSeparator()
         act("quit", "Выход", app.quit)
         self.icon.setContextMenu(self.menu)
         self.icon.activated.connect(self._activated)
+        self.rebuild_monitors()
+
+    def rebuild_monitors(self):
+        self.monitor_menu.clear()
+        self.monitor_actions = []
+        grp = QActionGroup(self.monitor_menu)
+        cur = self.app.cfg.get("monitor", "")
+        names = self.app.monitor_names()
+        for i, name in enumerate(["" ] + names):
+            text = "Основной" if name == "" else f"{name}"
+            x = QAction(text, self.monitor_menu)
+            x.setCheckable(True)
+            x.setChecked(name == cur or (cur not in names and name == ""))
+            x.triggered.connect(lambda _=False, n=name: self.app.set_monitor(n))
+            grp.addAction(x)
+            self.monitor_menu.addAction(x)
+            self.monitor_actions.append(x)
+
+    def sync(self):
+        a = self.actions
+        a["toggle"].setText("Скрыть" if self.app.cfg.get("visible", True) else "Показать")
+        cfg = self.app.cfg
+        for key, val in (("lock", cfg["locked"]), ("top", cfg["layer"] == "top"), ("click", cfg["click_through"]),
+                         ("autohide", cfg["autohide"]["enabled"]), ("autostart", cfg["autostart"]),
+                         ("view_" + cfg["view"], True), ("orient_" + cfg["orientation"], True)):
+            a[key].blockSignals(True); a[key].setChecked(val); a[key].blockSignals(False)
+        for v in (0, 25, 50, 75, 85, 100):
+            a[f"opacity_{v}"].blockSignals(True); a[f"opacity_{v}"].setChecked(cfg["opacity"] == v); a[f"opacity_{v}"].blockSignals(False)
 
     def _activated(self, reason):
         if reason == QSystemTrayIcon.DoubleClick:
             self.app.toggle_visible()
-
-    def sync(self):
-        self.actions["toggle"].setText("Скрыть" if self.app.widget.isVisible() else "Показать")
 
     def set_status(self, text: str):
         self.icon.setToolTip("PulseFlow\n" + text)

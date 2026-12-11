@@ -21,8 +21,56 @@ def _font(base_pt: float, k: float, bold=False) -> QFont:
     return f
 
 
-def _pct(v) -> str:
+def _pct(v, m=None) -> str:
+    if m is not None and m.big is not None:
+        return m.big                       # сеть: скорость
     return "—" if v is None else f"{v:.0f} %"
+
+
+def _stack(p, r: QRectF, series, colors: dict):
+    """Составной график: у каждого адаптера свой цвет, масштаб по максимуму суммы (не меньше 1 Мбит/с)."""
+    hist = list(series)
+    if r.width() < 4 or r.height() < 3 or not hist:
+        return
+    names = []
+    for d in hist:
+        for k in d:
+            if k not in names:
+                names.append(k)
+    vmax = max(125000.0, max((sum(d.values()) for d in hist), default=0.0))
+    step = r.width() / 59
+    x0 = r.right() - step * (len(hist) - 1)
+    base = [0.0] * len(hist)
+    for nm in names:
+        top = [base[i] + hist[i].get(nm, 0.0) for i in range(len(hist))]
+        path = QPainterPath(QPointF(x0, r.bottom() - r.height() * base[0] / vmax))
+        for i in range(len(hist)):
+            path.lineTo(QPointF(x0 + i * step, r.bottom() - r.height() * top[i] / vmax))
+        for i in reversed(range(len(hist))):
+            path.lineTo(QPointF(x0 + i * step, r.bottom() - r.height() * base[i] / vmax))
+        path.closeSubpath()
+        col = QColor(colors.get(nm, "#888888")); col.setAlpha(225)
+        p.fillPath(path, col)
+        base = top
+
+
+def _legend(p, rect: QRectF, items, font, s, center=False):
+    """Цветные точки и короткие имена адаптеров, выравнивание вправо (или по центру)."""
+    p.setFont(font)
+    fm = p.fontMetrics()
+    x = rect.right()
+    if center:
+        tot = sum(fm.horizontalAdvance(lab) + 16 * s for lab, _ in items)
+        x = rect.center().x() + tot / 2
+    for lab, col in reversed(items):
+        w = fm.horizontalAdvance(lab)
+        x -= w
+        p.setPen(DIM)
+        p.drawText(QRectF(x, rect.top(), w + 2, rect.height()), Qt.AlignLeft | Qt.AlignVCenter, lab)
+        x -= 10 * s
+        p.setPen(Qt.NoPen); p.setBrush(QColor(col))
+        p.drawEllipse(QPointF(x + 4 * s, rect.center().y()), 3.5 * s, 3.5 * s)
+        x -= 6 * s
 
 
 def paint(p: QPainter, rect: QRectF, metrics: list, cfg: dict, edit_mode: bool = False):
@@ -104,10 +152,22 @@ def _paint_bars(p, rect, metrics, cfg, s, vertical):
             p.setFont(f_info); p.setPen(_color(m.info_level) if m.key in ("cpu", "gpu") and m.info != "—" else TEXT)
             p.drawText(QRectF(c.left(), c.top(), c.width(), 18 * s), Qt.AlignRight | Qt.AlignVCenter, m.info)
             p.setFont(f_big); p.setPen(col if m.percent is not None else DIM)
-            p.drawText(QRectF(c.left(), c.top() + 20 * s, c.width(), 32 * s), Qt.AlignLeft | Qt.AlignVCenter, _pct(m.percent))
+            bigf = f_big if m.big is None or len(m.big) < 7 else _font(fpt, 1.4 * s, True)
+            p.setFont(bigf)
+            p.drawText(QRectF(c.left(), c.top() + 20 * s, c.width(), 32 * s), Qt.AlignLeft | Qt.AlignVCenter, _pct(m.percent, m))
+            ex = QRectF(c.left() + c.width() * 0.45, c.top() + 20 * s, c.width() * 0.55, 32 * s)
+            if m.extra:
+                p.setFont(_font(fpt, 0.75 * s)); p.setPen(DIM)
+                p.drawText(ex, Qt.AlignRight | Qt.AlignVCenter, m.extra)
+            elif m.legend:
+                _legend(p, QRectF(c.left(), c.top() + 50 * s, c.width(), 13 * s), m.legend, _font(fpt, 0.75 * s), s)
             bar_h = 4 * s
-            sp = QRectF(c.left(), c.top() + 58 * s, c.width(), c.bottom() - bar_h - 6 * s - (c.top() + 58 * s))
-            _spark(p, sp, m.history, col)
+            top_y = c.top() + (66 if m.legend else 58) * s
+            sp = QRectF(c.left(), top_y, c.width(), c.bottom() - bar_h - 6 * s - top_y)
+            if m.key == "net":
+                _stack(p, sp, m.series, m.colors)
+            else:
+                _spark(p, sp, m.history, col)
             _bar(p, QRectF(c.left(), c.bottom() - bar_h, c.width(), bar_h), m.percent, col)
             if i < n - 1:
                 p.setPen(QPen(SEP, 1))
@@ -126,11 +186,23 @@ def _paint_bars(p, rect, metrics, cfg, s, vertical):
             f_mid = _font(fpt, 1.4 * s, True)
             p.setFont(f_mid); p.setPen(col if m.percent is not None else DIM)
             left_w = 76 * s
-            p.drawText(QRectF(r.left(), r.top() + 16 * s, left_w, r.height() - 16 * s), Qt.AlignLeft | Qt.AlignVCenter, _pct(m.percent))
+            left_w = 76 * s if m.big is None else 100 * s
+            if m.big is not None:
+                p.setFont(_font(fpt, 1.05 * s, True))
+            p.drawText(QRectF(r.left(), r.top() + 16 * s, left_w, r.height() - 16 * s), Qt.AlignLeft | Qt.AlignVCenter, _pct(m.percent, m))
             bar_h = 3.5 * s
             sx = r.left() + left_w + 4 * s
-            sp = QRectF(sx, r.top() + 18 * s, r.right() - sx, r.height() - 18 * s - bar_h - 3 * s)
-            _spark(p, sp, m.history, col)
+            top_off = 18 * s + (12 * s if (m.extra or m.legend) else 0)
+            sp = QRectF(sx, r.top() + top_off, r.right() - sx, r.height() - top_off - bar_h - 3 * s)
+            if m.extra:
+                p.setFont(_font(fpt, 0.72 * s)); p.setPen(DIM)
+                p.drawText(QRectF(sx, r.top() + 16 * s, r.right() - sx, 12 * s), Qt.AlignRight | Qt.AlignVCenter, m.extra)
+            elif m.legend:
+                _legend(p, QRectF(sx, r.top() + 16 * s, r.right() - sx, 12 * s), m.legend, _font(fpt, 0.72 * s), s)
+            if m.key == "net":
+                _stack(p, sp, m.series, m.colors)
+            else:
+                _spark(p, sp, m.history, col)
             _bar(p, QRectF(sx, r.bottom() - bar_h, r.right() - sx, bar_h), m.percent, col)
 
 
@@ -143,9 +215,10 @@ def _paint_rings(p, rect, metrics, cfg, s, vertical):
         cells = [QRectF(inner.left(), inner.top() + i * inner.height() / n, inner.width(), inner.height() / n) for i in range(n)]
     else:
         cells = [QRectF(inner.left() + i * inner.width() / n, inner.top(), inner.width() / n, inner.height()) for i in range(n)]
+    two = any(m.extra or m.legend for m in metrics)
     for i, (m, c) in enumerate(zip(metrics, cells)):
         col = _color(m.level)
-        info_h = 20 * s
+        info_h = (20 + (14 if two else 0)) * s
         d = min(c.width() - 8 * s, c.height() - info_h - 6 * s)
         d = max(20.0, d)
         ring = QRectF(c.center().x() - d / 2, c.top() + 2 * s, d, d)
@@ -153,17 +226,36 @@ def _paint_rings(p, rect, metrics, cfg, s, vertical):
         rr = ring.adjusted(w / 2, w / 2, -w / 2, -w / 2)
         p.setPen(QPen(TRACK, w, Qt.SolidLine, Qt.FlatCap)); p.setBrush(Qt.NoBrush)
         p.drawEllipse(rr)
-        if m.percent:
+        if m.key == "net" and m.shares and m.percent:
+            # кольцо из цветных сегментов по долям адаптеров
+            ang = 90 * 16
+            full = 360 * 16 * max(0.0, min(100.0, m.percent)) / 100
+            full = max(full, 40.0)
+            for colr, share in m.shares:
+                span = int(full * share)
+                if span <= 0:
+                    continue
+                p.setPen(QPen(QColor(colr), w, Qt.SolidLine, Qt.FlatCap))
+                p.drawArc(rr, ang, -span)
+                ang -= span
+        elif m.percent:
             p.setPen(QPen(col, w, Qt.SolidLine, Qt.FlatCap))
             p.drawArc(rr, 90 * 16, -int(360 * 16 * max(0.0, min(100.0, m.percent)) / 100))
         p.setPen(TEXT)
-        p.setFont(_font(fpt, 1.25 * s * min(1.0, d / (72 * s)), True))
-        p.drawText(QRectF(ring.left(), ring.top() + d * 0.22, d, d * 0.36), Qt.AlignCenter, _pct(m.percent))
+        txt = _pct(m.percent, m)
+        k = min(1.0, d / (72 * s)) * (1.25 if len(txt) <= 5 else 0.85)
+        p.setFont(_font(fpt, k * s, True))
+        p.drawText(QRectF(ring.left() + 2, ring.top() + d * 0.22, d - 4, d * 0.36), Qt.AlignCenter, txt)
         p.setPen(DIM); p.setFont(_font(fpt, 0.65 * s))
         p.drawText(QRectF(ring.left(), ring.top() + d * 0.56, d, d * 0.2), Qt.AlignCenter, m.title)
         p.setFont(_font(fpt, 0.8 * s, True))
         p.setPen(_color(m.info_level) if m.key in ("cpu", "gpu") and m.info != "—" else TEXT)
-        p.drawText(QRectF(c.left(), ring.bottom() + 4 * s, c.width(), info_h), Qt.AlignHCenter | Qt.AlignTop, m.info)
+        p.drawText(QRectF(c.left(), ring.bottom() + 4 * s, c.width(), 18 * s), Qt.AlignHCenter | Qt.AlignTop, m.info)
+        if m.extra:
+            p.setPen(DIM); p.setFont(_font(fpt, 0.72 * s))
+            p.drawText(QRectF(c.left(), ring.bottom() + 18 * s, c.width(), 16 * s), Qt.AlignHCenter | Qt.AlignTop, m.extra)
+        elif m.legend:
+            _legend(p, QRectF(c.left(), ring.bottom() + 18 * s, c.width(), 16 * s), m.legend, _font(fpt, 0.72 * s), s, center=True)
         if vertical and i < n - 1:
             p.setPen(QPen(SEP, 1))
             y = c.bottom() - 1

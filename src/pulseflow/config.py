@@ -6,17 +6,17 @@ import json
 import os
 from pathlib import Path
 
-METRICS = ("cpu", "gpu", "disk", "net")
+METRICS = ("cpu", "gpu", "ram", "disk", "net")
 
 DEFAULTS: dict = {
-    "version": 1,
+    "version": 2,
     "view": "bars",              # bars | rings
     "orientation": "horizontal", # horizontal | vertical
     "sizes": {                   # размер для каждого вида и расположения отдельно
-        "bars.horizontal": [720, 170],
-        "bars.vertical": [330, 290],
-        "rings.horizontal": [720, 150],
-        "rings.vertical": [190, 520],
+        "bars.horizontal": [880, 170],
+        "bars.vertical": [340, 380],
+        "rings.horizontal": [900, 190],
+        "rings.vertical": [200, 700],
     },
     "scale": 100,                # 75-200 %
     "font_pt": 10,               # 8-24
@@ -26,7 +26,9 @@ DEFAULTS: dict = {
         "load": [60, 80, 90],
         "cpu_temp": [70, 85, 95],
         "gpu_temp": [70, 80, 87],
+        "ram": [70, 85, 95],
     },
+    "net": {"include_tunnels": False, "adapters": {}},   # adapters: имя -> {"enabled": None|bool, "label": "", "color": ""}
     "layer": "desktop",          # desktop | top
     "click_through": False,
     "locked": False,
@@ -39,10 +41,10 @@ DEFAULTS: dict = {
 }
 
 MIN_SIZES = {
-    "bars.horizontal": (360, 120),
-    "bars.vertical": (240, 200),
-    "rings.horizontal": (360, 120),
-    "rings.vertical": (150, 360),
+    "bars.horizontal": (420, 120),
+    "bars.vertical": (240, 240),
+    "rings.horizontal": (420, 140),
+    "rings.vertical": (150, 420),
 }
 
 
@@ -60,7 +62,7 @@ def config_path() -> Path:
 
 def _merge(dst: dict, src: dict) -> dict:
     for k, v in src.items():
-        if k in dst and isinstance(dst[k], dict) and isinstance(v, dict) and k not in ("positions",):
+        if k in dst and isinstance(dst[k], dict) and isinstance(v, dict) and k not in ("positions",) and not (k == "adapters"):
             _merge(dst[k], v)
         else:
             dst[k] = v
@@ -86,6 +88,26 @@ def clamp_config(cfg: dict) -> dict:
     return cfg
 
 
+OLD_SIZES = {"bars.horizontal": [720, 170], "bars.vertical": [330, 290],
+             "rings.horizontal": [720, 150], "rings.vertical": [190, 520]}
+
+
+def migrate(data: dict) -> dict:
+    """Настройки версии 1 (0.1.0): добавить память после видеокарты и увеличить размеры, если они были по умолчанию."""
+    if int(data.get("version", 1)) < 2:
+        ms = list(data.get("metrics", METRICS))
+        if "ram" not in ms:
+            ms.insert(ms.index("gpu") + 1 if "gpu" in ms else len(ms), "ram")
+        data["metrics"] = ms
+        sizes = data.get("sizes", {})
+        for k, old in OLD_SIZES.items():
+            if sizes.get(k) == old:
+                sizes[k] = list(DEFAULTS["sizes"][k])
+        data["sizes"] = sizes
+        data["version"] = 2
+    return data
+
+
 def load() -> dict:
     cfg = copy.deepcopy(DEFAULTS)
     p = config_path()
@@ -93,7 +115,7 @@ def load() -> dict:
         if p.exists():
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                _merge(cfg, data)
+                _merge(cfg, migrate(data))
     except (OSError, ValueError):
         # повреждённый файл: работаем с умолчаниями, файл перезапишется при сохранении
         pass

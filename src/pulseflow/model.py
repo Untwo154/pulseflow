@@ -12,17 +12,47 @@ HISTORY = 60
 GREEN, YELLOW, ORANGE, RED = "#4cc46e", "#f2c440", "#f28c38", "#e5484d"
 LEVEL_COLORS = (GREEN, YELLOW, ORANGE, RED)
 
-# Виртуальные и туннельные адаптеры, которые не считаются в Ethernet
-_NET_EXCLUDE = re.compile(
-    r"tun_incy|wintun|virtualbox|vbox|npcap|loopback|hyper-v|vethernet|openvpn|tap-windows|tap-|\bdco\b|"
-    r"wireguard|bluetooth|isatap|teredo|6to4|wan miniport|kernel debug|pseudo|vmware|zerotier|tailscale|"
-    r"wi-?fi|wireless|802\.11|wlan|microsoft kernel|ip-https|ras async|nordlynx|radmin|hamachi",
-    re.IGNORECASE,
-)
+PALETTE = ["#4cc4e0", "#f2a24a", "#b07cf0", "#6ee08a", "#f06a9a", "#e8e05a"]
+
+_TUNNEL = re.compile(r"tun_incy|wintun|openvpn|tap-windows|\bdco\b|wireguard|nordlynx|zerotier|tailscale|radmin|hamachi|vpn|tunnel", re.I)
+_VIRTUAL = re.compile(r"virtualbox|vbox|npcap|loopback|hyper-v|vethernet|bluetooth|isatap|teredo|6to4|wan miniport|kernel debug|"
+                      r"pseudo|vmware|microsoft kernel|ip-https|ras async|wi-?fi direct|virtual|miniport", re.I)
+
+
+def adapter_kind(name: str) -> str:
+    """physical (Ethernet и Wi-Fi), tunnel (VPN), virtual (виртуальные, петля, Bluetooth)."""
+    if _TUNNEL.search(name or ""):
+        return "tunnel"
+    if _VIRTUAL.search(name or ""):
+        return "virtual"
+    return "physical"
 
 
 def is_physical_ethernet(name: str) -> bool:
-    return not _NET_EXCLUDE.search(name or "")
+    return adapter_kind(name) == "physical"
+
+
+def short_name(name: str) -> str:
+    n = name.lower()
+    if re.search(r"wi-?fi|wireless|беспровод|802\.11|wlan", n):
+        return "Wi-Fi"
+    if re.search(r"ethernet|gbe|realtek|\blan\b|gigabit|controller", n):
+        return "Ethernet"
+    if adapter_kind(name) == "tunnel":
+        return "VPN"
+    return name[:12]
+
+
+def fmt_speed(bps_bytes: float) -> str:
+    bits = bps_bytes * 8
+    if bits >= 1e6:
+        v = bits / 1e6
+        return (f"{v:.0f}" if v >= 10 else f"{v:.1f}".replace(".", ",")) + " Мбит/с"
+    return f"{bps_bytes / 1024:.0f} КБ/с"
+
+
+def fmt_gb(b: float) -> str:
+    return f"{b / 1024 ** 3:.1f}".replace(".", ",")
 
 
 class Smoother:
@@ -111,6 +141,12 @@ class Metric:
     level: int = 0
     history: deque = field(default_factory=lambda: deque(maxlen=HISTORY))
     details: list = field(default_factory=list)   # список дисков для подсказки
+    big: str | None = None        # крупный текст вместо процента (сеть: скорость)
+    extra: str = ""               # вторая строка (память: своп)
+    legend: list = field(default_factory=list)    # [(подпись, цвет)] для сети
+    series: deque = field(default_factory=lambda: deque(maxlen=HISTORY))   # сеть: {адаптер: байт/с}
+    colors: dict = field(default_factory=dict)    # сеть: адаптер -> цвет
+    shares: list = field(default_factory=list)    # сеть, кольцо: [(цвет, доля 0..1)]
 
 
 def fmt_rate(bps: float) -> str:
@@ -142,13 +178,15 @@ class Processor:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.disk_sel = DiskSelector()
-        self.sm = {k: Smoother(2) for k in ("cpu", "gpu", "disk", "net", "cpu_t", "gpu_t")}
-        self.hold = {k: LevelHold(2.0) for k in ("cpu", "gpu", "disk", "net", "cpu_t", "gpu_t")}
+        self.sm = {k: Smoother(2) for k in ("cpu", "gpu", "disk", "net", "cpu_t", "gpu_t", "ram")}
+        self.hold = {k: LevelHold(2.0) for k in ("cpu", "gpu", "disk", "net", "cpu_t", "gpu_t", "ram")}
+        self.net_seen: list[str] = []
         self.metrics = {
             "cpu": Metric("cpu", "ЦП"),
             "gpu": Metric("gpu", "Видеокарта"),
+            "ram": Metric("ram", "Память"),
             "disk": Metric("disk", "Диск"),
-            "net": Metric("net", "Ethernet"),
+            "net": Metric("net", "Сеть"),
         }
 
     def _lvl(self, key, value, limits, now):
@@ -189,17 +227,73 @@ class Processor:
             (disk_label(k), v.get("busy"), fmt_rate(v.get("write_bps", 0.0))) for k, v in sorted(disks.items())
         ]
 
-        net = raw.get("net")
-        if net:
-            link = net.get("link_bps") or 0
-            rx, tx = net.get("rx_Bps", 0.0), net.get("tx_Bps", 0.0)
-            pct = (max(rx, tx) * 8 / link * 100.0) if link else None
-            m["net"].percent = self.sm["net"].push(None if pct is None else min(100.0, pct))
-            m["net"].info = f"↓ {fmt_mbit(rx)} ↑ {fmt_mbit(tx)}"
+        mem = raw.get("mem")
+        if mem:
+            m["ram"].percent = self.sm["ram"].push(mem["load"])
+            m["ram"].info = f"{fmt_gb(mem['used'])} / {fmt_gb(mem['total'])} ГБ"
+            if mem.get("swap_total", 0) > 0:
+                m["ram"].extra = f"своп {fmt_gb(mem['swap_used'])} / {fmt_gb(mem['swap_total'])} ГБ"
+            else:
+                m["ram"].extra = "своп отключён"
         else:
-            m["net"].percent, m["net"].info = None, "—"
-        m["net"].level = self._lvl("net", m["net"].percent, th["load"], now)
+            m["ram"].percent, m["ram"].info, m["ram"].extra = None, "—", ""
+        m["ram"].level = self._lvl("ram", m["ram"].percent, th.get("ram", [70, 85, 95]), now)
+
+        self._feed_net(raw.get("net"), th, now)
 
         for k in m.values():
             k.history.append(k.percent if k.percent is not None else 0.0)
         return m
+
+    # --- сеть: все адаптеры с трафиком, стековый график ---
+    def net_selection(self, adapters: list[dict]) -> list[dict]:
+        ncfg = self.cfg.get("net", {})
+        over = ncfg.get("adapters", {})
+        res = []
+        for a in adapters:
+            en = (over.get(a["name"]) or {}).get("enabled")
+            if en is None:
+                kind = adapter_kind(a["name"])
+                en = kind == "physical" or (kind == "tunnel" and ncfg.get("include_tunnels", False))
+            alive = a.get("link", 0) > 0 or a.get("rx", 0) + a.get("tx", 0) > 0
+            if en and alive:
+                res.append(a)
+        return res
+
+    def net_label(self, name: str) -> str:
+        lab = (self.cfg.get("net", {}).get("adapters", {}).get(name) or {}).get("label")
+        return lab or short_name(name)
+
+    def net_color(self, name: str) -> str:
+        c = (self.cfg.get("net", {}).get("adapters", {}).get(name) or {}).get("color")
+        if c:
+            return c
+        if name not in self.net_seen:
+            self.net_seen.append(name)
+        return PALETTE[self.net_seen.index(name) % len(PALETTE)]
+
+    def _feed_net(self, net, th, now):
+        mt = self.metrics["net"]
+        sel = self.net_selection(net["adapters"]) if net else []
+        if not net or not sel:
+            mt.percent, mt.info, mt.big, mt.legend, mt.shares = None, "—", "—", [], []
+            mt.series.append({})
+            mt.level = self._lvl("net", None, th["load"], now)
+            return
+        rx = sum(a["rx"] for a in sel); tx = sum(a["tx"] for a in sel)
+        link = sum(a["link"] for a in sel if a["link"] > 0) or max((a["link"] for a in sel), default=0)
+        pct = (max(rx, tx) * 8 / link * 100.0) if link else None
+        mt.percent = self.sm["net"].push(None if pct is None else min(100.0, pct))
+        total = rx + tx
+        mt.big = fmt_speed(total)
+        mt.info = "—" if mt.percent is None else (f"{mt.percent:.1f}".replace(".", ",") if mt.percent < 10 else f"{mt.percent:.0f}") + " %"
+        labels, used = {}, {}
+        for a in sel:
+            lab = self.net_label(a["name"])
+            used[lab] = used.get(lab, 0) + 1
+            labels[a["name"]] = lab if used[lab] == 1 else f"{lab} {used[lab]}"
+        mt.colors = {labels[a["name"]]: self.net_color(a["name"]) for a in sel}
+        mt.series.append({labels[a["name"]]: a["rx"] + a["tx"] for a in sel})
+        mt.legend = [(lab, mt.colors[lab]) for lab in mt.colors]
+        mt.shares = [(mt.colors[labels[a["name"]]], (a["rx"] + a["tx"]) / total) for a in sel] if total > 0 else []
+        mt.level = self._lvl("net", mt.percent, th["load"], now)
